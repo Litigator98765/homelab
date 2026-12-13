@@ -2,10 +2,10 @@
 
 **Device:** Raspberry Pi 4 Model B Rev 1.5 · 4 GB RAM · Raspberry Pi OS 64-bit (aarch64)
 **Hostname / user:** `raspberrypi` / `litigator`
-**Home LAN IP:** `192.168.1.247` (reserve in router — Roku connects by IP)
-**Storage:** 64 GB microSD (OS only) + 1 TB SanDisk USB SSD at `/mnt/ssd` (Docker, compose projects, media, file share)
-**Repo:** github.com/Litigator98765/homelab (private) — config only, no secrets or data
-**Architecture:** [`architecture.md`](architecture.md) · **Rebuild:** [`rebuild.md`](rebuild.md)
+**Home LAN IP:** `<pi-lan-ip>` (reserve in router — Roku connects by IP)
+**Storage:** 64 GB microSD (OS only) + 1 TB SanDisk USB SSD at `/mnt/ssd` (Docker, compose projects, media, file share at `/mnt/ssd/nas`)
+**Repo:** github.com/<github-user>/homelab (**public**) — config + docs only, no secrets or data. Actions disabled; the backup workflow lives in the private `homelabBackupRunner` repo
+**Architecture:** [`architecture.md`](architecture.md) · **Rebuild:** [`rebuild.md`](rebuild.md) · **Off-site backup:** [`backup.md`](backup.md)
 
 ---
 
@@ -73,11 +73,11 @@ cd ~/docker
 git init
 # .gitignore: .env, immich/library/, immich/postgres/, portainer/data/, jellyfin/config/, jellyfin/cache/
 cp immich/.env immich/.env.example   # password replaced with "changeme"
-git config --global user.name "Max Miller"
+git config --global user.name "<your name>"
 git config --global user.email "<github email>"
 git add . && git commit -m "Initial homelab config: Portainer + Immich"
 git branch -M main
-git remote add origin https://github.com/Litigator98765/homelab.git
+git remote add origin https://github.com/<github-user>/homelab.git
 git push -u -f origin main     # overwrote GitHub's starter commit
 ```
 
@@ -128,7 +128,7 @@ services:
     mem_limit: 1g
     restart: unless-stopped
 ```
-- URL: `http://192.168.1.247:8096` / `http://raspberrypi.local:8096`
+- URL: `http://<pi-lan-ip>:8096` / `http://raspberrypi.local:8096`
 - Libraries: Movies → `/media/Movies`, Shows → `/media/Shows` (container paths)
 - Trickplay + chapter image extraction **off**; hardware acceleration **None** (Pi 4)
 - Media on SD card for testing only; change `MEDIA_DIR` in `.env` when the media drive is mounted
@@ -245,15 +245,16 @@ by the real `litigator` user (same UID 1000 that Jellyfin runs as).
 
 ```bash
 sudo apt install samba -y
-mkdir /mnt/ssd/share
+mkdir /mnt/ssd/nas                # earlier versions of this log said /mnt/ssd/share; the real folder is /mnt/ssd/nas
 sudo smbpasswd -a litigator       # Samba has its own password list
 ```
 Share block at the bottom of `/etc/samba/smb.conf` (replaced the Ubuntu guide's
-`[sambashare]`, whose `path = /home/username/sambashare` placeholder was never filled in):
+`[sambashare]`, whose `path = /home/username/sambashare` placeholder was never filled in).
+Current block, checked with `testparm -s` on 2026-12-13 (earlier versions of this log said `[share]`):
 ```ini
-[share]
-   comment = Pi SSD share
-   path = /mnt/ssd/share
+[nas]
+   comment = Samba share
+   path = /mnt/ssd/nas
    read only = no
    valid users = litigator
 ```
@@ -267,7 +268,7 @@ sudo mkdir -p /etc/systemd/system/smbd.service.d
 printf '[Unit]\nRequiresMountsFor=/mnt/ssd\n' | sudo tee /etc/systemd/system/smbd.service.d/ssd.conf
 sudo systemctl daemon-reload
 ```
-- Windows: `\\raspberrypi.local\share`, user `litigator` + Samba password.
+- Windows: `\\raspberrypi.local\nas`, user `litigator` + Samba password.
 - To drop movies in from Windows, add a second `[media]` block with `path = /mnt/ssd/media`.
 - **Never share** `/mnt/ssd/docker`, `/mnt/ssd/containerd` or `/mnt/ssd/compose`
   (Docker data, Immich's database, `.env` passwords).
@@ -281,11 +282,78 @@ sudo systemctl daemon-reload
 
 ---
 
+## 2026-12-12 / 2026-12-13
+
+### Off-site backup to AWS S3 — set up started
+Full design, setup checklist and restore steps: [`backup.md`](backup.md). Summary of decisions:
+
+- **What:** Immich photos + a fresh DB dump → **Deep Archive**; the whole Samba share
+  `/mnt/ssd/nas` (including the Finder/iTunes `iPhoneBackup/`) → **Glacier Flexible Retrieval**.
+  Not backed up: Jellyfin media, Docker images, `.env` files. About 100–300 GB.
+- **How:** `backup/s3-backup.sh` runs `rclone sync` monthly. Bucket versioning + a lifecycle rule
+  keep deleted/changed files for 180 days. AWS-side encryption only.
+- **Where it runs:** a GitHub Actions **self-hosted runner** on the Pi (chosen over a systemd timer
+  for run history and failure e-mails). Alerts via ntfy push to the phone.
+- Bucket already existed in `us-east-2`.
+
+```bash
+# Runner: the first download was the x64 build into ~/docker/actions-runner (wrong arch,
+# wrong place). Reinstalled the arm64 build (v2.338.2) in ~/actions-runner, registered to the
+# private homelabBackupRunner repo:
+mkdir ~/actions-runner && cd ~/actions-runner
+# download + extract the linux-arm64 runner (commands from GitHub → Settings → Actions → Runners → New)
+./config.sh --url https://github.com/<github-user>/homelabBackupRunner --token <token>
+sudo ./svc.sh install litigator
+sudo ./svc.sh start
+```
+- Runner shows **online**, but its labels are only `self-hosted, Linux, ARM64`: the `pi-backup` label
+  the workflow needs still has to be added.
+- **rclone is not installed yet** (`command -v rclone` finds nothing).
+
+AWS side (console): versioning **on**, Block Public Access **on**, lifecycle rule from
+`backup/lifecycle.json`, IAM user `pi-backup` with the inline policy `backup/iam-policy.json` and an
+access key.
+
+### Housekeeping
+- `~/docker` turned out to be a stale ~375 MB pre-migration copy on the SD card (not a symlink).
+  Moved to `~/docker.old`; delete later with `sudo rm -rf ~/docker.old`.
+- Jellyfin check: the only library is **Shows** at `/media/shows/`, but the folder on disk is
+  `/mnt/ssd/media/Shows` (capital S), and movies are in `/mnt/ssd/media/movies` with no Movies library.
+- `jellyfin/.env.example` still says `MEDIA_DIR=/home/litigator/media` (the real `.env` uses `/mnt/ssd/media`).
+- There is no `beszel/.env.example`; the two values (`KEY`, `TOKEN`) are described in `rebuild.md`.
+- Verified: all containers run from `/mnt/ssd/compose/<app>`; Docker root `/mnt/ssd/docker`,
+  containerd root `/mnt/ssd/containerd`. Immich v3.4.2, Postgres 14.19; Immich's own nightly DB
+  dumps in `library/backups/` work (root-owned).
+- **Doc fix:** the Samba share folder is `/mnt/ssd/nas` (contains `AWSInformation/` and
+  `iPhoneBackup/`); earlier versions of this log said `/mnt/ssd/share`.
+
+### Repo visibility — public, with the workflow in a separate private repo
+The `homelab` repo is **public** (earlier docs said private). A self-hosted runner on a public repo
+would let anyone's fork pull request run code on the Pi, and would make run logs (every file name in
+a dry run) public. Decision:
+- Keep `homelab` public; **disable Actions** on it; no runners or secrets there.
+- **Private** repo `homelabBackupRunner` holds the workflow, its own copy of `backup/s3-backup.sh`
+  and `aws/` policies, the runner registration and the secrets. The `backup/` folder in this repo is
+  a reference copy; keep both in sync.
+- Checked via the GitHub API: `homelab` has no runners but Actions are **still enabled** (to disable);
+  `homelabBackupRunner` has no secrets or variables yet and no runs.
+- Public docs use placeholders (`<s3-bucket>`, `<pi-lan-ip>`, `<github-user>`) instead of real
+  identifiers. These values still exist in **older commits**; rewriting history is optional.
+
+Still to do: see [`backup.md` → Setup status](backup.md#setup-status).
+
+---
+
 ## Open items
-- [ ] Delete old copies after a few days of everything working:
-      `/var/lib/docker.old`, `/var/lib/containerd.old`, `~/docker.old`, `~/media.old`
-      (confirm the renames were done first). Optional: `ln -s /mnt/ssd/compose ~/docker`
-- [ ] Journald size cap: `SystemMaxUse=50M` in `/etc/systemd/journald.conf` (unconfirmed)
+- [x] `~/docker` (stale ~375 MB pre-migration copy on the SD card, plus a wrong-arch x64 runner in
+      `~/docker/actions-runner`) moved to `~/docker.old` (2026-12-13)
+- [x] `/var/lib/docker` already gone (checked 2026-12-13)
+- [ ] Delete old copies on the SD card (checked 2026-12-13): `~/docker.old`; `~/media` (**not renamed**;
+      still has `movies/` + `shows/`, compare with `/mnt/ssd/media` first); `/var/lib/containerd`
+      (**not renamed**; the live root is `/mnt/ssd/containerd`). Optional: `ln -s /mnt/ssd/compose ~/docker`
+- [ ] Journald size cap: `SystemMaxUse=50M` in `/etc/systemd/journald.conf` (checked 2026-12-13: still commented out)
+- [ ] Jellyfin: fix the Shows library path (`/media/shows/` → `/media/Shows`) and add a Movies library (`/media/movies`)
+- [ ] Repo: update `jellyfin/.env.example` to `MEDIA_DIR=/mnt/ssd/media`; optionally add `beszel/.env.example`
 - [ ] Reboot test: all containers + `smbd` come back with no manual steps
 - [ ] Immich: re-enable Machine Learning (now on the SSD), run Smart Search + Face Detection on "Missing"
 - [ ] Immich: set job concurrency to 1 (Thumbnails, Smart Search, Face Detection, Video Conversion)
@@ -293,11 +361,13 @@ sudo systemctl daemon-reload
 - [ ] Beszel: set up alerts (disk space, temperature, system down)
 - [ ] Tailscale admin console: **Disable key expiry** on the Pi; remove the Pi from the wrong-email account
 - [ ] Tailscale on phone: VPN On Demand (iOS) / Always-on VPN (Android)
-- [ ] Router: DHCP reservation for the Pi at 192.168.1.247
+- [ ] Router: DHCP reservation for the Pi at `<pi-lan-ip>`
 - [ ] Optional: boot to console instead of desktop (`raspi-config`) to free RAM
 
 ## Next up
 1. Full phone photo backup into Immich
-2. Off-site photo backup: AWS S3 Glacier Deep Archive (bucket created, `us-east-2`)
+2. Off-site backup: finish the setup checklist in [`backup.md`](backup.md#setup-status) (runner
+   label `pi-backup`, rclone, secrets + variable in `homelabBackupRunner`, disable Actions on
+   `homelab`, ntfy), then dry run and first real run
 3. Samba `[media]` share if copying movies in from Windows
 4. Optional: Tailscale on the laptop, hotspot fallback Wi-Fi on the Pi

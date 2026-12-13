@@ -1,9 +1,10 @@
 # Architecture — Pi Homelab
 
-**Last updated:** 2026-11-24 · **Host:** `raspberrypi` · **Repo:** `Litigator98765/homelab` (private)
+**Last updated:** 2026-12-13 · **Host:** `raspberrypi` · **Repo:** `<github-user>/homelab` (**public**; backup workflow in private `homelabBackupRunner`)
 
 How the homelab is put together. For what was done and the commands used, see
-[`setup.md`](setup.md). To rebuild from scratch, see [`rebuild.md`](rebuild.md).
+[`setup.md`](setup.md). To rebuild from scratch, see [`rebuild.md`](rebuild.md). For the
+off-site backup, see [`backup.md`](backup.md).
 
 ---
 
@@ -12,7 +13,8 @@ How the homelab is put together. For what was done and the commands used, see
 A single Raspberry Pi 4 runs two kinds of software:
 
 - **Host services** (managed by systemd, outside Docker): `sshd`, `tailscaled`, `smbd`
-  (Samba file share), the Docker Engine + containerd, and the Claude Code CLI.
+  (Samba file share), the Docker Engine + containerd, the GitHub Actions self-hosted runner
+  (for the monthly S3 backup) and the Claude Code CLI.
 - **Docker containers** (defined in `/mnt/ssd/compose/*/docker-compose.yml`): Portainer,
   Jellyfin, Beszel (hub + agent) and the four-container Immich stack.
 
@@ -20,7 +22,7 @@ Storage is split across two drives:
 
 - **microSD (64 GB):** the OS only. The Pi always boots, even without the SSD.
 - **SanDisk USB SSD (1 TB) at `/mnt/ssd`:** Docker and containerd data, the compose
-  projects (this repo), media and the Samba share.
+  projects (this repo), media and the Samba share (`/mnt/ssd/nas`).
 
 Devices reach the Pi two ways: **home Wi-Fi** (`raspberrypi.local`) when at home, and
 **Tailscale** (`raspberrypi` / `100.x.x.x`) from anywhere. No ports are opened on the
@@ -51,6 +53,7 @@ flowchart TB
             SMB["📂 smbd (Samba)<br/>:445"]
             DOCKERD["🐳 Docker Engine<br/>+ containerd"]
             CLAUDE["🤖 Claude Code CLI"]
+            RUNNER["⚙️ actions-runner<br/>label pi-backup"]
         end
 
         subgraph DOCKER["Docker containers (/mnt/ssd/compose)"]
@@ -74,15 +77,16 @@ flowchart TB
         subgraph STORAGE["Storage"]
             direction LR
             SD[("💾 microSD 64 GB<br/>OS only")]
-            SSD[("⚡ SSD 1 TB · /mnt/ssd<br/>docker · containerd · compose<br/>media · share")]
+            SSD[("⚡ SSD 1 TB · /mnt/ssd<br/>docker · containerd · compose<br/>media · nas")]
         end
     end
 
     %% ── Off the Pi ──────────────────────────────────────
     subgraph OFF["☁️ Off the Pi"]
         direction LR
-        GH["GitHub (private)<br/>homelab repo · config only"]
-        BK["AWS S3 Glacier Deep Archive<br/>photo backup (to do)"]
+        GH["GitHub (public)<br/>homelab repo · config + docs"]
+        GHP["GitHub (private)<br/>homelabBackupRunner · workflow + secrets"]
+        BK["AWS S3 us-east-2<br/>Deep Archive + Glacier<br/>monthly backup (being set up)"]
     end
 
     %% ── Access ──────────────────────────────────────────
@@ -108,17 +112,18 @@ flowchart TB
     SRV -->|"photos"| SSD
     PG -->|"database files"| SSD
     JF -->|"/mnt/ssd/media (ro)"| SSD
-    SMB -->|"/mnt/ssd/share"| SSD
+    SMB -->|"/mnt/ssd/nas"| SSD
     DOCKERD -->|"images · volumes"| SSD
 
     %% ── Off-Pi flows ────────────────────────────────────
     SSD -.->|"git push"| GH
-    SSD -.->|"planned"| BK
+    GHP -.->|"monthly job"| RUNNER
+    RUNNER -.->|"rclone sync<br/>immich · nas"| BK
 
     classDef main fill:#fff3b0,stroke:#333,stroke-width:2px
     classDef planned fill:#ffffff,stroke:#888,stroke-dasharray:5 5
     class SRV,JF main
-    class ML,BK planned
+    class ML,BK,RUNNER planned
 ```
 
 **Legend:** yellow = main apps · dashed box = planned or paused · dashed arrow = occasional or planned flow
@@ -138,9 +143,10 @@ flowchart TB
 | `beszel-agent` | Docker | Collects stats for the hub; talks to it over a unix socket | none (socket) | `unless-stopped` |
 | Portainer CE 2.45 | Docker | Dashboard for containers: status, stats, logs, console | `:9443` (HTTPS) | `unless-stopped` |
 | Docker Engine + containerd | Host | Run all containers. Data on the SSD; wait for `/mnt/ssd` to mount | — | systemd, on boot |
-| smbd (Samba) | Host | Windows file share of `/mnt/ssd/share`. Waits for `/mnt/ssd` | `:445` | systemd, on boot |
+| smbd (Samba) | Host | Windows file share `[nas]` → `/mnt/ssd/nas` (includes `iPhoneBackup/`). Waits for `/mnt/ssd` | `\\raspberrypi.local\nas` · `:445` | systemd, on boot |
 | tailscaled | Host | Private encrypted network to phone + laptop | `raspberrypi` / `100.x.x.x` | systemd, on boot |
 | sshd | Host | Remote terminal | `:22` | systemd, on boot |
+| GitHub Actions runner | Host | Self-hosted runner in `~/actions-runner`, label `pi-backup`. Registered to the **private** `homelabBackupRunner` repo only; runs the monthly S3 backup | outbound only | systemd (`svc.sh`), on boot |
 | Claude Code | Host CLI | AI assistant in the terminal | `claude` | n/a |
 
 ---
@@ -224,15 +230,17 @@ Green = committed to GitHub · red dashed = ignored (secrets or data).
 ```mermaid
 flowchart LR
     SSDROOT["⚡ /mnt/ssd"] --> DOCK["📁 compose/<br/>git repo → GitHub"]
-    SSDROOT --> MEDIA["📁 media/<br/>Movies · Shows"]
-    SSDROOT --> SHARE["📁 share/<br/>Samba share"]
+    SSDROOT --> MEDIA["📁 media/<br/>movies · Shows"]
+    SSDROOT --> SHARE["📁 nas/<br/>Samba share · iPhoneBackup/"]
+    SSDROOT --> STG["📁 backup-staging/<br/>Immich DB dumps"]
     SSDROOT --> ENG["📁 docker/ · containerd/<br/>images, volumes"]
 
     DOCK --> PORT["📁 portainer/"]
     DOCK --> IMM["📁 immich/"]
     DOCK --> JF["📁 jellyfin/"]
     DOCK --> BZ["📁 beszel/"]
-    DOCK --> DOCS["📁 docs/<br/>setup.md · architecture.md · rebuild.md"]
+    DOCK --> DOCS["📁 docs/<br/>setup.md · architecture.md<br/>rebuild.md · backup.md"]
+    DOCK --> BKP["📁 backup/<br/>s3-backup.sh · AWS policy files"]
 
     PORT --> P1["docker-compose.yml"]
     PORT --> P2["data/"]
@@ -241,13 +249,13 @@ flowchart LR
     IMM --> I3["library/<br/>postgres/"]
     JF --> J1["docker-compose.yml<br/>.env.example"]
     JF --> J2[".env<br/>config/ · cache/"]
-    BZ --> B1["docker-compose.yml<br/>.env.example"]
+    BZ --> B1["docker-compose.yml"]
     BZ --> B2[".env (key + token)<br/>beszel_data/ · beszel_agent_data/<br/>beszel_socket/"]
 
     classDef tracked fill:#e6f4ea,stroke:#2e7d32
     classDef ignored fill:#fdecea,stroke:#c62828,stroke-dasharray:4 3
-    class P1,I1,J1,B1,DOCS tracked
-    class P2,I2,I3,J2,B2,MEDIA,SHARE,ENG ignored
+    class P1,I1,J1,B1,DOCS,BKP tracked
+    class P2,I2,I3,J2,B2,MEDIA,SHARE,ENG,STG ignored
 ```
 
 Not in git and not on the SSD: `/etc/fstab`, `/etc/docker/daemon.json`,
@@ -281,7 +289,16 @@ commands to recreate them.
 - **Immich storage template `{{y}}/{{y}}-{{MM}}/{{filename}}`** — photos on disk stay
   human-readable, so there is no lock-in if Immich is ever replaced.
 - **Secrets never in git** — `.env` files (Immich DB password, Beszel key + token),
-  `portainer/data/` and Tailscale keys are ignored; `.env.example` files document the settings.
+  `portainer/data/` and Tailscale keys are ignored; `.env.example` files document the settings
+  (Immich, Jellyfin; Beszel's two values are described in `rebuild.md`). Backup credentials (AWS key, ntfy topic) live only in the private repo's GitHub secrets.
+- **Public repo, private workflow** — `homelab` is public, so Actions are disabled there. The
+  self-hosted runner is attached only to the private `homelabBackupRunner` repo: on a public repo, a
+  fork pull request could run code on the Pi, and run logs (file names) would be public.
+- **Backup with GitHub Actions on the Pi, not a systemd timer** — scheduling, run history and
+  failure e-mails come for free; outbound-only, so no ports are opened.
+- **Archive storage classes** — Immich (photos + DB dumps) → Deep Archive, the Samba share →
+  Glacier Flexible Retrieval. Slow restores are acceptable; bucket versioning + a 180-day lifecycle
+  rule keep deleted files recoverable. AWS-side encryption only.
 
 ---
 
@@ -290,6 +307,6 @@ commands to recreate them.
 | Change | Effect on this diagram |
 |---|---|
 | Re-enable Immich ML | `ML` no longer dashed |
-| Photo backup to AWS S3 Glacier Deep Archive | `BK` becomes solid with a scheduled arrow |
+| S3 backup: finish setup + first run (see [`backup.md`](backup.md#setup-status)) | `BK` and `RUNNER` become solid |
 | Samba `[media]` share | Second arrow from `smbd` to `/mnt/ssd/media` |
 | Tailscale on the laptop | Laptop's dashed Tailscale arrow becomes solid |
