@@ -1,8 +1,8 @@
 # Off-site backup — Pi → AWS S3
 
-**Added:** 2026-12-12 · **Last updated:** 2026-12-13 · **Bucket:** `<s3-bucket>` (us-east-2)
+**Added:** 2026-12-12 · **Last updated:** 2026-12-14 · **Bucket:** `<s3-bucket>` (us-east-2)
 **Runs:** monthly via GitHub Actions on a self-hosted runner on the Pi
-**Status:** 🚧 **being set up**: no dry run or real run yet. See [Setup status](#setup-status).
+**Status:** ✅ **first full backup completed 2026-12-14**, 0 errors. Still to do: a test restore. See [Setup status](#setup-status).
 
 ## What is backed up
 
@@ -18,8 +18,9 @@ Keep a copy of `immich/.env` (and the Immich version) in a password manager.
 > ⚠️ `/mnt/ssd/nas/AWSInformation/` is inside the share, so it **will be uploaded**. If it holds
 > credentials, move them to a password manager first.
 
-**History:** `rclone sync` mirrors each folder. Bucket versioning keeps anything deleted or overwritten on
-the Pi as an old version for **180 days** (lifecycle rule `keep-deleted-180d`), then it expires. 180 days
+**History:** Immich photos use `rclone copy`, so deleting a photo on the Pi never removes it from S3. The
+database dumps and NAS share use `rclone sync`, so deletions there carry over. Bucket versioning keeps
+anything deleted by sync, or overwritten by either, as an old version for **180 days** (lifecycle rule `keep-deleted-180d`), then it expires. 180 days
 also covers both minimum storage times (Deep Archive 180 days, Flexible Retrieval 90), so there are no
 early-delete charges.
 
@@ -40,7 +41,8 @@ So the backup is split across two repos:
 The private repo is self-contained: its workflow checks out **itself** and runs its own copy of the
 script. The copies in this repo are for reading only. `backup/s3-backup.yml` is inert here because
 GitHub only runs workflows from `.github/workflows/`. **When you change the script, change it in both
-repos** (as of 2026-12-13 the two copies of `s3-backup.sh` and the workflow are identical).
+repos.** ⚠️ As of 2026-12-13 the copies here are **out of date**: this `s3-backup.sh` still uses `rclone sync`
+for photos and lacks the 403 fix, and the workflow differs too. Use the private repo's copies.
 
 Hardening on the public `homelab` repo (Settings → Actions → General):
 - **Actions permissions: Disable actions.** Nothing here needs to run.
@@ -56,8 +58,8 @@ GitHub schedule (1st of month, 08:17 UTC), in the private homelabBackupRunner re
   → backup/s3-backup.sh
        1. refuse to run if /mnt/ssd isn't mounted
        2. pg_dump Immich → /mnt/ssd/backup-staging/immich-db
-       3. rclone sync each folder (empty folders are skipped; >2000 deletes in one folder = fail)
-  → ntfy push to phone (success or failure)
+       3. rclone copy (photos) or sync (database dumps, NAS) each folder (empty folders are skipped; >2000 deletes in one folder = fail)
+  → summary on the GitHub run page
 ```
 
 If the Pi is off on backup day, the job waits for the runner for 24 h, then fails, and GitHub sends a
@@ -65,19 +67,17 @@ failed-workflow notification (GitHub mobile app / email).
 
 ## Setup status
 
-Verified on the Pi and via the GitHub API on 2026-12-13. ✅ = done · ⬜ = still to do.
+Pi and GitHub items verified on 2026-12-13. ✅ = done · ⬜ = still to do.
 
 Pi:
 - ✅ Runner (arm64 build, v2.338.2) installed as a service in `~/actions-runner`
   (`actions.runner.<github-user>-homelabBackupRunner.raspberrypi.service`, running), registered to the
   **private** `homelabBackupRunner` repo, shows **online**. (An earlier x64 download in
   `~/docker/actions-runner` was the wrong architecture; it went with `~/docker` → `~/docker.old`.)
-- ⬜ **Add the `pi-backup` label to the runner.** It currently has only `self-hosted`, `Linux`, `ARM64`, and
-  the workflow asks for `pi-backup`, so jobs would sit queued for 24 h and fail. Fix:
-  `homelabBackupRunner` → Settings → Actions → Runners → `raspberrypi` → add label `pi-backup`.
+- ✅ Runner has the `pi-backup` label the workflow asks for
 - ✅ `litigator` is in the `docker` group
-- ⬜ **rclone installed** (not found on the Pi): `sudo -v ; curl https://rclone.org/install.sh | sudo bash`
-- ⬜ `bash -n backup/s3-backup.sh` passes (the script has never been run)
+- ✅ rclone installed (`/usr/bin/rclone`, v1.60.1)
+- ✅ `bash -n backup/s3-backup.sh` passes, and the script runs from the workflow
 
 AWS:
 - ✅ Bucket versioning **enabled**, Block Public Access **on**
@@ -91,21 +91,20 @@ GitHub, public `homelab` repo:
 
 GitHub, private `homelabBackupRunner` repo (Settings → Secrets and variables → Actions):
 - ✅ Repo created (private) with `.github/workflows/s3-backup.yml`, `backup/s3-backup.sh`, `aws/`
-- ⬜ Secrets: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `NTFY_TOPIC` (none set yet)
-- ⬜ Variable: `S3_BUCKET` (not set yet)
+- ✅ Secrets: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`
+- ✅ Variable: `S3_BUCKET`
 - ⬜ Your notification settings: Actions → notify only for failed workflows (mobile + email)
 
-Phone:
-- ⬜ ntfy app subscribed to the `NTFY_TOPIC` topic (treat the topic name like a password; never write it in this repo)
-
 First runs:
-- ⬜ Dry run passes (see below), output checked
-- ⬜ First real run (overnight; consider `bwlimit` `5M`)
+- ✅ Two short runs succeeded on 2026-12-13 (about 2 min each)
+- ✅ Immich database and photos uploaded, 0 errors
+- ✅ NAS share uploaded on 2026-12-14, 0 errors: 111,330 files, about 135 GB. It took three runs, because the Pi
+  lost its network during the first two. The third uploaded the last 24.1 GB in under 1.5 hours.
+- ⬜ Test restore: the database dump and a few photos
 
-Things to check in the dry-run log (untested assumptions in the script):
-- rclone prints a final JSON line with a `stats` object; otherwise the summary says "no stats reported"
-- `python3` exists on the Pi (used for the summary)
-- Root-owned files in the Immich library are readable by `litigator`
+Still to watch:
+- Network drops during long uploads: see [`network-watchdog.md`](network-watchdog.md). If a run is cancelled,
+  start it again; files already in S3 are skipped.
 - `--max-delete 2000` per folder may trip on big iPhone backup churn; raise via the `max_delete` input
 
 ## Running it
@@ -118,12 +117,12 @@ In the **private** `homelabBackupRunner` repo: Actions tab → **S3 backup** →
 | `bwlimit` | e.g. `5M` to cap upload at 5 MB/s if the first run slows down the home network |
 | `max_delete` | Raise if a run fails because you deliberately deleted lots of files |
 
-The first real run uploads 100–300 GB and can take a day or more; later runs only send changes.
-Each run's summary appears on the run page and in the phone notification.
+The first full backup was about 211 GB (76 GB of photos, 135 GB of NAS); later runs only send changes.
+Each run's summary appears on the run page.
 
-By hand on the Pi (same script; the copy in this repo is identical):
+By hand on the Pi, from the clone of the private repo (the copy in this repo is out of date):
 ```bash
-cd /mnt/ssd/compose
+cd ~/pi-backup
 S3_BUCKET=... AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... DRY_RUN=true bash backup/s3-backup.sh
 ```
 
