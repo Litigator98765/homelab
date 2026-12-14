@@ -277,6 +277,49 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc
 claude --version
 ```
 
+To reach the Pi from the Claude phone app, log in and trust a working folder first:
+
+```bash
+mkdir -p ~/claude && cd ~/claude
+claude                                  # log in, accept the trust prompt, then /exit
+claude remote-control --name "Pi"       # test: "Connected", then Ctrl+C
+```
+
+Then run it as a service:
+
+```bash
+mkdir -p ~/.config/systemd/user
+cat > ~/.config/systemd/user/claude-remote.service <<'EOF'
+[Unit]
+Description=Claude Remote Control
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=%h/claude
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/claude remote-control --name "Pi" --capacity 2
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=default.target
+EOF
+sudo loginctl enable-linger $USER
+systemctl --user daemon-reload
+systemctl --user enable --now claude-remote
+systemctl --user status claude-remote
+```
+
+## 12b. Require a password for sudo
+
+Do this last if you want passwordless `sudo` during the rebuild. Make sure you know the password first
+(root is locked), and keep a second window open with `sudo -i` until the test works.
+
+```bash
+sudo mv /etc/sudoers.d/010_pi-nopasswd /root/010_pi-nopasswd.bak
+sudo -k && sudo whoami                  # should ask for the password, then print root
+```
+
 ## 13. Off-site backup runner
 
 Only after the rest works. Full checklist: [`backup.md` → Setup status](backup.md#setup-status).
@@ -307,6 +350,7 @@ docker ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Label "com.docker.compo
 # portainer, jellyfin, beszel, beszel-agent, immich_server, immich_machine_learning, immich_postgres, immich_redis
 docker stats --no-stream                         # memory column shows real numbers, not 0B
 systemctl is-enabled docker containerd smbd tailscaled ssh   # all enabled
+systemctl --user is-active claude-remote          # active (if step 12 was done)
 tailscale status                                 # raspberrypi online
 ```
 
@@ -322,7 +366,7 @@ The SSD holds all data and the repo, so only the SD-card config has to be redone
 2. Step 5 **without** formatting: create `/mnt/ssd`, `chattr +i`, add the fstab line with the existing UUID, mount.
 3. Step 6 (Docker + containerd paths, drop-ins). Existing images and containers are picked up.
 4. `cd /mnt/ssd/compose/<app> && docker compose up -d` for portainer, immich, jellyfin, beszel.
-5. Step 11 (Samba), step 12 (optional), step 13 (runner: re-register, the old one stays offline).
+5. Step 11 (Samba), steps 12 and 12b (optional), step 13 (runner: re-register, the old one stays offline).
 6. Step 14.
 
 ---

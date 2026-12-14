@@ -340,6 +340,46 @@ a dry run) public. Decision:
 - Public docs use placeholders (`<s3-bucket>`, `<pi-lan-ip>`, `<github-user>`) instead of real
   identifiers. These values still exist in **older commits**; rewriting history is optional.
 
+### Claude Remote Control: the Pi in the Claude phone app
+Runs `claude remote-control` as a systemd **user** service, so the Pi can be reached from the Claude app
+(Code section, session **Pi**) without SSH. Nothing is opened on the router; the connection is outbound.
+```bash
+mkdir -p ~/claude && cd ~/claude
+claude                                       # accept the folder trust prompt, then /exit
+claude remote-control --name "Pi"            # test by hand, Ctrl+C to stop
+# wrote ~/.config/systemd/user/claude-remote.service (full file in rebuild.md, step 12)
+sudo loginctl enable-linger $USER            # start at boot, keep running after logout
+systemctl --user daemon-reload
+systemctl --user enable --now claude-remote
+```
+- Sessions start in `~/claude`. `--capacity 2` limits it to two at once to protect RAM (about 61 MB idle).
+- Verified: service active and connected. **Not tested yet:** a reboot, and opening it from the phone.
+- Anyone with access to the Claude account can run commands on the Pi, so keep that account secure.
+- New sessions currently start in auto mode (fewer permission prompts). To be asked more often, add
+  `--permission-mode default` to `ExecStart`.
+
+### tmux: keep a terminal session alive after SSH closes
+```bash
+sudo apt install -y tmux
+tmux new -s claude               # start; detach with Ctrl+B, release, then D
+tmux ls                          # list sessions
+tmux attach -t claude            # come back
+tmux kill-session -t claude      # end it
+```
+Sessions don't survive a reboot. Not needed for phone access, which uses the service above.
+
+### sudo now asks for a password
+Pi OS had a passwordless rule for `litigator`. Moved it out of `sudoers.d`:
+```bash
+sudo passwd litigator            # only if unsure of the password (root is locked)
+sudo -i                          # in a second window: keep open until the test below works
+sudo mv /etc/sudoers.d/010_pi-nopasswd /root/010_pi-nopasswd.bak
+sudo -k && sudo whoami           # should ask for the password, then print root
+```
+- Undo: move the file back.
+- Approval is shared by all sessions for about 15 minutes; `sudo -k` ends it early.
+- Scripts and Actions jobs that use `sudo` will now fail unless they run as root.
+
 Still to do: see [`backup.md` → Setup status](backup.md#setup-status).
 
 ---
@@ -354,7 +394,7 @@ Still to do: see [`backup.md` → Setup status](backup.md#setup-status).
 - [ ] Journald size cap: `SystemMaxUse=50M` in `/etc/systemd/journald.conf` (checked 2026-12-13: still commented out)
 - [ ] Jellyfin: fix the Shows library path (`/media/shows/` → `/media/Shows`) and add a Movies library (`/media/movies`)
 - [ ] Repo: update `jellyfin/.env.example` to `MEDIA_DIR=/mnt/ssd/media`; optionally add `beszel/.env.example`
-- [ ] Reboot test: all containers + `smbd` come back with no manual steps
+- [ ] Reboot test: all containers + `smbd` + `claude-remote` come back with no manual steps
 - [ ] Immich: re-enable Machine Learning (now on the SSD), run Smart Search + Face Detection on "Missing"
 - [ ] Immich: set job concurrency to 1 (Thumbnails, Smart Search, Face Detection, Video Conversion)
 - [ ] Immich app: Settings → Networking → automatic URL switching (local + Tailscale)

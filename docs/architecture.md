@@ -14,7 +14,7 @@ A single Raspberry Pi 4 runs two kinds of software:
 
 - **Host services** (managed by systemd, outside Docker): `sshd`, `tailscaled`, `smbd`
   (Samba file share), the Docker Engine + containerd, the GitHub Actions self-hosted runner
-  (for the monthly S3 backup) and the Claude Code CLI.
+  (for the monthly S3 backup) and the Claude Code CLI, including its Remote Control service.
 - **Docker containers** (defined in `/mnt/ssd/compose/*/docker-compose.yml`): Portainer,
   Jellyfin, Beszel (hub + agent) and the four-container Immich stack.
 
@@ -52,7 +52,7 @@ flowchart TB
             TSD["tailscaled"]
             SMB["📂 smbd (Samba)<br/>:445"]
             DOCKERD["🐳 Docker Engine<br/>+ containerd"]
-            CLAUDE["🤖 Claude Code CLI"]
+            CLAUDE["🤖 Claude Code CLI<br/>+ Remote Control"]
             RUNNER["⚙️ actions-runner<br/>label pi-backup"]
         end
 
@@ -148,6 +148,7 @@ flowchart TB
 | sshd | Host | Remote terminal | `:22` | systemd, on boot |
 | GitHub Actions runner | Host | Self-hosted runner in `~/actions-runner`, label `pi-backup`. Registered to the **private** `homelabBackupRunner` repo only; runs the monthly S3 backup | outbound only | systemd (`svc.sh`), on boot |
 | Claude Code | Host CLI | AI assistant in the terminal | `claude` | n/a |
+| Claude Remote Control | Host | `claude-remote`: lets the Claude phone app and claude.ai/code run sessions in `~/claude` (max 2) | outbound only | systemd user service (`always`), on boot via linger |
 
 ---
 
