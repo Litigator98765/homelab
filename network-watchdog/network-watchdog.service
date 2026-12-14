@@ -1,0 +1,13 @@
+[Unit]
+Description=Reset Wi-Fi or reboot when the internet connection is lost
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/network-watchdog
+SyslogIdentifier=network-watchdog
+# If a driver reload hangs, give up so the next run can still reboot
+TimeoutStartSec=150
+TimeoutStopSec=10
+# Don't log "Starting/Finished" every minute; the script's own messages still show
+LogLevelMax=notice
+SyslogLevel=notice

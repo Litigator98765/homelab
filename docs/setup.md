@@ -344,6 +344,19 @@ Still to do: see [`backup.md` → Setup status](backup.md#setup-status).
 
 ---
 
+## 2026-12-14
+
+### Network watchdog: reset Wi-Fi or reboot when the Pi goes offline
+Two S3 backup runs failed because the Pi lost its network mid-upload and stayed offline until a reboot.
+Added a systemd timer that checks the connection every minute, reloads the Wi-Fi driver after 3 minutes
+offline, and reboots after 10 (at most once every 6 hours). Details: [`network-watchdog.md`](network-watchdog.md).
+```bash
+sudo bash network-watchdog/install.sh
+journalctl -t network-watchdog               # see drops, resets and reboots
+```
+
+---
+
 ## Open items
 - [x] `~/docker` (stale ~375 MB pre-migration copy on the SD card, plus a wrong-arch x64 runner in
       `~/docker/actions-runner`) moved to `~/docker.old` (2026-12-13)

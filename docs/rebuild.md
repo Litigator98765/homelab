@@ -296,6 +296,14 @@ sudo ./svc.sh install litigator && sudo ./svc.sh start
 The old runner registration shows as offline in GitHub: remove it under Settings → Actions → Runners.
 Check that the new one shows the `pi-backup` label; the workflow won't run without it.
 
+## 13b. Network watchdog
+
+Resets Wi-Fi, then reboots, if the Pi stays offline. Details: [`network-watchdog.md`](network-watchdog.md).
+
+```bash
+cd /mnt/ssd/compose && sudo bash network-watchdog/install.sh
+```
+
 ## 14. Verify everything
 
 ```bash
