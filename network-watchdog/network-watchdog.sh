@@ -36,7 +36,7 @@ read_number() {   # prints the number stored in a file, or nothing
 online() {
   local url
   for url in $URLS; do
-    curl -s -o /dev/null --connect-timeout 5 --max-time 8 "$url" && return 0
+    curl -sI -o /dev/null --connect-timeout 5 --max-time 8 "$url" && return 0
   done
   return 1
 }
@@ -48,7 +48,7 @@ diagnose() {
   if [[ -n $gw ]]; then
     if ping -c 2 -W 2 "$gw" >/dev/null 2>&1; then router="answers ping"; else router="no ping reply"; fi
   fi
-  curl -s -o /dev/null --connect-timeout 5 --max-time 8 https://1.1.1.1 && direct=works
+  curl -sI -o /dev/null --connect-timeout 5 --max-time 8 https://1.1.1.1 && direct=works
   link=$(cat "/sys/class/net/$WIFI/operstate" 2>/dev/null || echo missing)
   log "Diagnosis: router $router; internet without DNS $direct; $WIFI link $link"
 }
